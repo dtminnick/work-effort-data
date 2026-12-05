@@ -1,0 +1,333 @@
+---
+title: "Exploratory Analysis of the Simulated Work-Effort Dataset"
+author: "Donnie Minnick"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+---
+
+```{r setup, include = FALSE}
+
+# Analyses were performed in R version 4.6.2 using coda 0.19-4.1, dplyr 1.2.1,
+# ggplot2 4.0.3, ggridges 0.5.7, kableExtra 1.4.1, knitr 1.5.1, and tidyr 1.3.2.
+
+# Load packages used in this analysis.
+
+knitr::opts_chunk$set(echo = TRUE, 
+                      message = FALSE, 
+                      warning = FALSE,
+                      fig.width = 7, 
+                      fig.height = 2.7, 
+                      fig.align = "center")
+
+suppressPackageStartupMessages({library("brms");
+                                library("coda");
+                                library("dplyr"); 
+                                library("ggplot2");
+                                library("ggridges");
+                                library("kableExtra");
+                                library("knitr");
+                                library("MASS");
+                                library("patchwork");
+                                library("tidyr")})
+
+# Helper function used to format numbers consistently in tables and figure 
+# annotations.
+
+f <- function(x, d = 1) formatC(x, format = "f", digits = d)
+
+# Set seed for reproducibility.
+
+set.seed(91210)
+
+# Consistent plot color palette.
+
+location_colors <- c("Onshore" = "#1F4E79", 
+                     "Offshore Captive" = "#4F81BD",
+                     "Offshore Vendor" = "#9DC3E6")
+
+complexity_colors <- c("Low" = "#A7C7E7",
+                       "Medium" = "#4F81BD",
+                       "High" = "#1F4E79")
+
+primary_fill <- "#4F81BD"
+
+# Common plot theme.
+
+theme_effort <- function() {
+    
+    theme_minimal(base_size = 11) +
+    theme(plot.title = element_text(face = "bold"),
+          panel.grid.minor = element_blank(),
+          legend.position = "bottom")
+
+}
+
+# Trace plot function.
+
+trace_plot <- function(data, parameter, title) {
+
+  ggplot(data, aes(x = iteration, y = .data[[parameter]])) +
+        
+        geom_line(color = "#4F81BD",linewidth = 0.3) +
+        
+        labs(title = title, x = "Iteration", y = "Value") +
+        
+        theme_effort()
+
+}
+
+model_data <- readRDS("../data/model_data.rds")
+
+```
+
+# Introduction
+
+This document presents an exploratory analysis of the synthetic work-effort dataset used in the accompanying hierarchical Bayesian modeling project.
+
+The dataset was generated to resemble the structure and operational characteristics of a retirement-services transaction-processing environment while avoiding the use of proprietary business data. The exploratory analyses presented here provide validation that the simulated data exhibit the intended characteristics, including variation in transaction type, case complexity, associate proficiency, processing location, and overall processing effort.
+
+The purpose of this document is descriptive rather than inferential. The analyses focus on understanding the simulated data-generating process and confirming that the resulting dataset reflects a realistic operational environment suitable for evaluating Bayesian models of processing effort.
+
+## Dataset Overview
+
+Table 1 provides a high-level overview of the simulated dataset. The dataset contains 6,000 transactions processed by 40 associates across three locations and six transaction types, providing sufficient variation to estimate both fixed effects and associate-level random effects. The average processing effort is 53 minutes, while the median effort is 43 minutes, indicating the right-skewed distribution that motivated the use of a lognormal model.
+
+```{r}
+
+dataset_summary <- data.frame(Metric = c("Transactions", "Associates",
+                                         "Locations", "Case Types",
+                                         "Mean Effort", "Median Effort", "SD Effort"),
+                              Value = c(nrow(model_data),
+                                        n_distinct(model_data$associate_id),
+                                        n_distinct(model_data$location),
+                                        n_distinct(model_data$case_type),
+                                        round(mean(model_data$effort_minutes), 1),
+                                        round(median(model_data$effort_minutes), 1),
+                                        round(sd(model_data$effort_minutes), 1)))
+
+kable(dataset_summary,
+      caption = "Dataset Summary",
+      col.names = c("Metric",
+                    "Value"),
+      digits = 0) %>%
+    kable_styling(full_width = FALSE,
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+## Location Summary
+
+Table 2 summarizes processing volume, processing effort, and average proficiency across the three locations. As intended by the simulation design, Onshore associates exhibit the highest average proficiency, followed by Offshore Captive and Offshore Vendor associates. Mean processing effort is highest in the Offshore Captive group and lowest in the Onshore group, reflecting the combined influence of location effects, workforce characteristics, and differences in the distribution of assigned work.
+
+```{r}
+
+location_summary <- model_data %>%
+    group_by(location) %>%
+    summarise(n_cases = n(),
+              mean_effort = round(mean(effort_minutes), 1),
+              median_effort = round(median(effort_minutes), 1),
+              mean_proficiency = round(mean(proficiency), 2))
+
+kable(location_summary,
+      caption = "Location Summary",
+      col.names = c("Location",
+                    "Cases",
+                    "Mean Effort",
+                    "Median Effort",
+                    "Mean Proficiency"),
+      digits = 0) %>%
+    kable_styling(full_width = FALSE,
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+# Case Type Summary
+
+Table 3 summarizes processing effort across the six transaction types included in the simulation. The results closely reflect the data-generating assumptions, with QDRO and Contribution Correction transactions requiring the greatest processing effort and Beneficiary Change transactions requiring the least. This variation highlights the importance of accounting for transaction type when estimating workload and expected processing effort.
+
+```{r}
+case_type_summary <- model_data %>%
+    group_by(case_type) %>%
+    summarise(n_cases = n(),
+              mean_effort = round(mean(effort_minutes), 1),
+              median_effort = round(median(effort_minutes), 1)) %>%
+    arrange(desc(mean_effort))
+
+kable(case_type_summary,
+      caption = "Case Type Summary",
+      col.names = c("Case Type",
+                    "Cases",
+                    "Mean Effort",
+                    "Median Effort"),
+      digits = 0) %>%
+    kable_styling(full_width = FALSE,
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+# Complexity Summary
+
+Table 4 summarizes processing effort across the three complexity levels included in the simulation. As intended, both mean and median processing effort increase monotonically from low- to high-complexity cases, providing evidence that case complexity is an important driver of workload and processing time. The substantial differences between complexity groups support the inclusion of complexity as a key predictor in the hierarchical model.
+
+```{r}
+
+complexity_summary <- model_data %>%
+    group_by(complexity) %>%
+    summarise(n_cases = n(),
+              mean_effort = round(mean(effort_minutes), 1),
+              median_effort = round(median(effort_minutes), 1))
+
+kable(complexity_summary,
+      caption = "Complexity Summary",
+      col.names = c("Complexity",
+                    "Cases",
+                    "Mean Effort",
+                    "Median Effort"),
+      digits = 0) %>%
+    kable_styling(full_width = FALSE,
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+# Distribution of Processing Effort
+
+Figure 1 displays the distribution of processing effort across all 6,000 simulated transactions. The distribution is positively skewed, with most transactions requiring between approximately 20 and 80 minutes while a smaller number of transactions require substantially more effort. This pattern is consistent with the lognormal data-generating process and reflects the operational reality that a relatively small proportion of cases can require considerably more processing time than typical transactions.
+
+```{r}
+
+ggplot(model_data, aes(x = effort_minutes)) +
+    geom_histogram(bins = 50, fill = primary_fill, color = "white") +
+    labs(title = "Distribution of Processing Effort",
+         x = "Effort (Minutes)",
+         y = "Count") +
+    theme_effort()
+
+```
+
+# Processing Effort By Case Type
+
+Figure 2 illustrates the distribution of processing effort across the six transaction types included in the simulation. The figure demonstrates substantial differences in both typical processing times and variability across transaction categories, with QDRO and Contribution Correction transactions exhibiting the highest effort requirements and widest distributions. These patterns are consistent with the simulation design and support the inclusion of transaction type as a key predictor in the hierarchical model.
+
+```{r}
+
+ggplot(model_data, aes(x = reorder(case_type, effort_minutes, median),
+                       y = effort_minutes)) +
+    geom_boxplot(fill = primary_fill, alpha = 0.8) +
+    coord_flip() +
+    labs(title = "Processing Effort by Case Type",
+         x = NULL,
+         y = "Effort (Minutes)") +
+    theme_effort()
+
+```
+
+# Processing Effort by Complexity
+
+Figure 3 compares the distribution of processing effort across low-, medium-, and high-complexity transactions. Consistent with the simulation design, the median processing effort and overall distribution shift upward as complexity increases, indicating that more complex cases generally require greater effort to complete. While substantial variability exists within each complexity group, the separation between the distributions suggests that complexity is an important contributor to processing effort and should be accounted for in the hierarchical model.
+
+```{r}
+
+ggplot(model_data, aes(x = complexity, y = effort_minutes, fill = complexity)) +
+    geom_boxplot() +
+    scale_fill_manual(values = complexity_colors) +
+    labs(title = "Processing Effort by Complexity",
+         x = "Complexity",
+         y = "Effort (Minutes)") +
+    theme_effort() +
+    theme(legend.position = "none")
+
+```
+
+# Proficiency by Location
+
+Figure 4 displays the distribution of associate proficiency across the three processing locations. Consistent with the simulation design, Onshore associates exhibit the highest proficiency levels on average, followed by Offshore Captive and Offshore Vendor associates. The overlap among the distributions reflects the assumption that proficiency varies among individuals within each location rather than being determined solely by location.
+
+```{r}
+
+ggplot(model_data %>% distinct(associate_id,
+                               location,
+                               proficiency),
+       aes(x = location,
+           y = proficiency,
+           fill = location)) +
+    geom_boxplot() +
+    scale_fill_manual(values = location_colors) +
+    labs(title = "Associate Proficiency by Location",
+         x = NULL,
+         y = "Proficiency") +
+    theme_effort() +
+    theme(legend.position = "none")
+
+```
+
+# Complexity Distribution by Location
+
+Figure 5 displays the proportion of low-, medium-, and high-complexity transactions assigned to each processing location. Consistent with the simulation design, Onshore associates process the largest share of high-complexity work, Offshore Vendor associates process primarily low- and medium-complexity transactions, and Offshore Captive associates occupy an intermediate position. These differences create meaningful variation in workload composition across locations and provide a realistic operational context for evaluating location effects within the hierarchical model.
+
+```{r}
+
+ggplot(model_data, aes(x = location, fill = complexity)) +
+    geom_bar(position = "fill") +
+    scale_fill_manual(values = complexity_colors) +
+    scale_y_continuous(labels = scales::percent) +
+    labs(title = "Complexity Distribution by Location",
+         x = NULL,
+         y = "Percent of Cases",
+         fill = "Complexity") +
+    theme_effort()
+
+```
+
+## Processing Effort by Location
+
+Figure 6 compares the distribution of processing effort across the three processing locations. Although all locations exhibit substantial variability in effort, Offshore Captive and Offshore Vendor associates generally require more processing time than Onshore associates, reflecting the combined influence of location-specific effects, differences in proficiency, and differences in workload composition. The overlap among the distributions highlights the importance of accounting for transaction characteristics and associate-level variation when evaluating location effects.
+
+```{r}
+
+ggplot(model_data,
+       aes(x = location,
+           y = effort_minutes,
+           fill = location)) +
+    geom_boxplot() +
+    scale_fill_manual(values = location_colors) +
+    labs(title = "Processing Effort by Location",
+         x = NULL,
+         y = "Effort (Minutes)") +
+   theme_effort() +
+   theme(legend.position = "none")
+
+```
+
+# Log Effort Distribution
+
+Figure 7 displays the distribution of the natural logarithm of processing effort. Compared with the original effort distribution, the log-transformed values exhibit a substantially more symmetric and approximately bell-shaped distribution, supporting the use of a normal likelihood for log processing effort in the hierarchical model. Some departures from normality remain due to the presence of multiple transaction types, complexity levels, locations, and associate effects, but the transformation substantially reduces the right-skewness observed in the original processing-time data.
+
+```{r}
+
+ggplot(model_data, aes(x = log_effort_minutes)) +
+    geom_histogram(bins = 40, fill = "#4F81BD", color = "white") +
+    labs(title = "Distribution of Log Processing Effort",
+         x = "Log Effort",
+         y = "Count") +
+    theme_effort()
+
+```
+
+## Log Effort Normality
+
+Figure 8 evaluates the extent to which the log-transformed processing effort follows a normal distribution. The points generally follow the reference line through the central portion of the distribution, indicating that the logarithmic transformation substantially improves normality. Some departures from the reference line remain in the tails, which is expected given the mixture of transaction types, complexity levels, locations, and associate-specific effects incorporated into the simulation. Overall, the plot suggests that modeling log processing effort with a normal likelihood is a reasonable approximation for the hierarchical Bayesian analysis.
+
+```{r}
+
+ggplot(model_data, aes(sample = log_effort_minutes)) +
+    stat_qq() +
+    stat_qq_line(color = "red", linewidth = 1) +
+    labs(title = "Normal Q-Q Plot of Log Processing Effort",
+         x = "Theoretical Quantiles",
+         y = "Sample Quantiles") +
+    theme_effort()
+
+```
