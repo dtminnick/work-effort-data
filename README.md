@@ -18,6 +18,29 @@ The resulting dataset can be used for:
 # Simulated Environment
 The simulation represents a retirement-services operations group responsible for processing participant transactions.
 
+# Load the Dataset Directly from GitHub
+
+```{r}
+download.file(
+  "https://raw.githubusercontent.com/dtminnick/work-effort-data/main/data/model_data.rds",
+  destfile = "model_data.rds",
+  mode = "wb"
+)
+
+model_data <- readRDS("model_data.rds")
+```
+# Load Ground-Truth Parameters
+
+```{r}
+download.file(
+  "https://raw.githubusercontent.com/dtminnick/work-effort-data/main/data/truth_parameters.rds",
+  destfile = "truth_parameters.rds",
+  mode = "wb"
+)
+
+truth_parameters <- readRDS("truth_parameters.rds")
+```
+
 # Transaction Types
 The synthetic data include the following transaction categories:
 
