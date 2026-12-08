@@ -45,13 +45,13 @@ associates <- data.frame(associate_id = sprintf("A%03d", 1:n_associates),
 associates$proficiency <- NA
 
 associates$proficiency[associates$location == "Onshore"] <- 
-    pmin(pmax(rnorm(15, mean = 8, sd = 1), 1), 10)
+    pmin(pmax(rnorm(15, mean = 7.5, sd = 1.5), 1), 10) # 8/1
 
 associates$proficiency[associates$location == "Offshore Captive"] <- 
-    pmin(pmax(rnorm(15, mean = 7, sd = 1), 1), 10)
+    pmin(pmax(rnorm(15, mean = 7.0, sd = 1.5), 1), 10) # 7/1
 
 associates$proficiency[associates$location == "Offshore Vendor"] <- 
-    pmin(pmax(rnorm(10, mean = 6, sd = 1), 1), 10)
+    pmin(pmax(rnorm(10, mean = 6.5, sd = 1.5), 1), 10) # 6/1
 
 # Standardize proficiency.
 
