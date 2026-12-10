@@ -1,4 +1,8 @@
 
+# Set seed.
+
+set.seed(91210)
+
 # Simulation parameters.
 
 n_associates <- 40; n_cases <- 6000
