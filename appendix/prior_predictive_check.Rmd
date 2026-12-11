@@ -1,0 +1,217 @@
+---
+title: "Prior Specification and Prior Predictive Check"
+output: html_notebook
+---
+
+```{r}
+
+set.seed(123)
+
+# Define priors.
+
+# Fixed effects.
+
+prior_beta_mean <- c(log(18), rep(0, p - 1))
+
+prior_beta_var <- rep(0.16, p)
+
+# Residual variance ~ Inverse-Gamma(2, 0.05).
+
+prior_sigma_shape <- 2
+prior_sigma_rate  <- 0.05
+
+# Associate variance ~ Inverse-Gamma(2, 0.01).
+
+prior_tau_shape <- 2
+prior_tau_rate  <- 0.01
+
+# Simulate prior predictive distributions.
+
+B <- 1000
+
+prior_log_effort <- matrix(
+  NA_real_,
+  nrow = N,
+  ncol = B
+)
+
+prior_mu <- matrix(
+  NA_real_,
+  nrow = N,
+  ncol = B
+)
+
+sigma2_prior_draws <- numeric(B)
+tau2_prior_draws   <- numeric(B)
+
+for (b in seq_len(B)) {
+
+  # Draw fixed effects.
+    
+  beta_prior <- rnorm(
+    p,
+    mean = prior_beta_mean,
+    sd = sqrt(prior_beta_var)
+  )
+
+  # Draw associate-level variance.
+  
+  tau2_prior <- 1 / rgamma(
+    1,
+    shape = prior_tau_shape,
+    rate = prior_tau_rate
+  )
+
+  # Draw associate random effects.
+  
+  u_prior <- rnorm(
+    J,
+    mean = 0,
+    sd = sqrt(tau2_prior)
+  )
+
+  # Draw residual variance.
+  
+  sigma2_prior <- 1 / rgamma(
+    1,
+    shape = prior_sigma_shape,
+    rate = prior_sigma_rate
+  )
+
+  # Store variance draws.
+  
+  tau2_prior_draws[b]   <- tau2_prior
+  sigma2_prior_draws[b] <- sigma2_prior
+
+  # Calculate linear predictor.
+  
+  mu_prior <- as.vector(
+    X %*% beta_prior +
+      Z %*% u_prior
+  )
+
+  # Store predicted log effort.
+  
+  prior_mu[, b] <- mu_prior
+
+  # Generate prior predictive processing times.
+  
+  prior_log_effort[, b] <- rnorm(
+    N,
+    mean = mu_prior,
+    sd = sqrt(sigma2_prior)
+  )
+}
+
+# Summarize prior predictive processing times.
+
+probabilities <- c(
+  0.001, 0.025, 0.25, 0.50,
+  0.75, 0.975, 0.999
+)
+
+prior_predictive_log <- quantile(
+  as.vector(prior_log_effort),
+  probs = probabilities,
+  na.rm = TRUE
+)
+
+prior_predictive_minutes <- exp(prior_predictive_log)
+
+prior_predictive_summary <- data.frame(
+  Percentile = names(prior_predictive_log),
+  Log_Minutes = unname(prior_predictive_log),
+  Minutes = unname(prior_predictive_minutes)
+)
+
+print(prior_predictive_summary)
+
+# Summarize predicted median processing times.
+
+prior_median_minutes <- exp(
+  quantile(
+    as.vector(prior_mu),
+    probs = probabilities,
+    na.rm = TRUE
+  )
+)
+
+print(prior_median_minutes)
+
+# Summarize residual and associate SD priors.
+
+prior_sd_summary <- data.frame(
+  Parameter = c("Residual SD", "Associate SD"),
+
+  Mean = c(
+    mean(sqrt(sigma2_prior_draws)),
+    mean(sqrt(tau2_prior_draws))
+  ),
+
+  Median = c(
+    median(sqrt(sigma2_prior_draws)),
+    median(sqrt(tau2_prior_draws))
+  ),
+
+  Lower95 = c(
+    unname(quantile(sqrt(sigma2_prior_draws), 0.025)),
+    unname(quantile(sqrt(tau2_prior_draws), 0.025))
+  ),
+
+  Upper95 = c(
+    unname(quantile(sqrt(sigma2_prior_draws), 0.975)),
+    unname(quantile(sqrt(tau2_prior_draws), 0.975))
+  )
+)
+
+print(prior_sd_summary)
+
+# Calculate probability outside operational limits
+
+prior_minutes <- exp(as.vector(prior_log_effort))
+
+prior_range_check <- data.frame(
+  Metric = c(
+    "Below 5 minutes",
+    "Between 5 and 180 minutes",
+    "Above 180 minutes"
+  ),
+
+  Probability = c(
+    mean(prior_minutes < 5),
+    mean(prior_minutes >= 5 & prior_minutes <= 180),
+    mean(prior_minutes > 180)
+  )
+)
+
+print(prior_range_check)
+
+# Plot prior predictive processing times.
+
+library(ggplot2)
+
+prior_predictive_data <- data.frame(
+  Processing_Minutes = sample(
+    prior_minutes,
+    size = min(50000, length(prior_minutes))
+  )
+)
+
+ggplot(
+  prior_predictive_data,
+  aes(x = Processing_Minutes)
+) +
+  geom_histogram(bins = 60) +
+  scale_x_log10() +
+  geom_vline(
+    xintercept = c(5, 180),
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Prior Predictive Distribution",
+    subtitle = "Dashed lines indicate operational limits",
+    x = "Processing Time (Minutes, Log Scale)",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
