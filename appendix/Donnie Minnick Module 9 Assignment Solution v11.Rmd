@@ -1,0 +1,1666 @@
+---
+title: "Module 9 Assignment Solution"
+author: "Donnie Minnick - Bayesian Computational Statistics - Fall B 2026"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  pdf_document:
+    fig_caption: true
+geometry: margin=0.5in
+fontsize: 11pt
+header-includes:
+  - \usepackage{float}
+  - \usepackage{fancyvrb}
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{commandchars=\\\{\},fontsize=\footnotesize}
+---
+
+```{r setup, include = FALSE}
+
+# Analyses were performed in R version 4.6.2 using coda 0.19-4.1, dplyr 1.2.1,
+# ggplot2 4.0.3, kableExtra 1.4.1, knitr 1.51, patchwork 1.3.2, and tidyr 1.3.2.
+
+# Load packages used in this analysis.
+
+knitr::opts_chunk$set(echo = FALSE, 
+                      message = FALSE, 
+                      warning = FALSE,
+                      fig.width = 7, 
+                      fig.height = 2.7, 
+                      fig.align = "center",
+                      fig.pos = "H")
+
+suppressPackageStartupMessages({library("coda");
+                                library("dplyr"); 
+                                library("ggplot2");
+                                library("kableExtra");
+                                library("knitr");
+                                library("patchwork");
+                                library("tidyr")})
+
+# Set seed for reproducibility.
+
+set.seed(91210)
+
+# Consistent plot color palette for plots.
+
+location_colors <- c("Onshore" = "#1F4E79", 
+                     "Offshore Captive" = "#4F81BD",
+                     "Offshore Vendor" = "#9DC3E6")
+
+complexity_colors <- c("Low" = "#A7C7E7",
+                       "Medium" = "#4F81BD",
+                       "High" = "#1F4E79")
+
+primary_fill <- "#4F81BD"
+
+# Common theme for plots.
+
+theme_effort <- function() {
+    
+    theme_minimal(base_size = 11) +
+    theme(plot.title = element_text(face = "bold"),
+          panel.grid.minor = element_blank(),
+          legend.position = "bottom")
+
+}
+
+# Function for consistent trace plots.
+
+chain_colors <- c("#1F4E79", "#E69F00", "#009E73", "#CC79A7")
+
+trace_plot <- function(data, parameter, title) {
+
+  ggplot(data, aes(x = iteration, y = .data[[parameter]], color = chain)) +
+    geom_line(linewidth = 0.25, alpha = 0.6) +
+    scale_color_manual(values = chain_colors, name = "Chain") +
+    labs(title = title, x = "Iteration (after burn-in)", y = "Value") +
+    theme_effort()
+
+}
+
+# Function for density plots.
+
+density_by_chain <- function(data, parameter, title) {
+    
+  ggplot(data, aes(x = .data[[parameter]], color = chain)) +
+    geom_density(linewidth = 0.6) +
+    scale_color_manual(values = chain_colors, name = NULL) +
+    labs(title = title, x = NULL, y = NULL) +
+    theme_effort() +
+    theme(axis.text.y = element_blank(),
+          panel.grid.major.y = element_blank())
+    
+}
+
+```
+
+```{r get-data}
+
+# Get data.
+
+# Download model and ground truth data from Github repository and load to memory.
+
+download.file("https://raw.githubusercontent.com/dtminnick/work-effort-data/main/data/model_data.rds",
+              destfile = "model_data.rds", mode = "wb")
+
+model_data <- readRDS("model_data.rds")
+
+download.file("https://raw.githubusercontent.com/dtminnick/work-effort-data/main/data/truth_parameters.rds",
+              destfile = "truth_parameters.rds", mode = "wb")
+
+truth_parameters <- readRDS("truth_parameters.rds")
+
+# Set factors and reference categorical variables.
+
+model_data <- model_data %>%
+    mutate(case_type = factor(case_type,
+                              levels = c("Beneficiary Change",
+                                         "Distribution",
+                                         "Rollover",
+                                         "Participant Loan",
+                                         "Contribution Correction",
+                                         "QDRO")),
+    complexity = factor(complexity, levels = c("Low", "Medium", "High")),
+    location = factor(location, levels = c("Onshore",
+                                           "Offshore Captive",
+                                           "Offshore Vendor")),
+    associate_id = factor(associate_id))
+
+```
+
+# Executive Summary
+
+This project developed and evaluated a hierarchical Bayesian model for estimating processing effort in a retirement services operation. A synthetic dataset containing 6,000 transactions processed by 40 associates across three locations was generated from known parameters designed to reflect a realistic operational environment. Because the data-generating parameters were known, the model could be evaluated through parameter recovery.
+
+The analysis found that transaction type and case complexity were the primary drivers of processing effort. QDRO transactions required substantially more effort than other transaction types, while medium- and high-complexity cases required progressively greater effort than low-complexity cases. The model also identified negative relationships between associate proficiency and processing effort and positive location effects relative to the Onshore reference group.
+
+Convergence diagnostics indicated that the Gibbs sampler converged successfully across four Markov chains. Parameter recovery results demonstrated that the model accurately recovered most of the simulation parameters, including both fixed effects and variance components, subject to model assumptions.
+
+Finally, the model was applied to a hypothetical agentic AI automation scenario for QDRO processing. The analysis estimated the distribution of current processing effort and illustrated how Bayesian forecasts can support automation business cases by quantifying uncertainty rather than relying solely on point estimates.  For example, QDRO takes about 3.9 times as long as a beneficiary change, high complexity adds about 85%, and the QDRO scenario saves about 5,013 hours (range 2,094 to 8,539).
+
+Overall, the results demonstrate that hierarchical Bayesian methods provide a practical framework for modeling operational work effort, evaluating uncertainty, and supporting workforce-planning and automation decisions.
+
+# Introduction
+
+## Goal
+
+The goal of this project is to develop and evaluate a hierarchical Bayesian model for estimating the processing effort required to complete retirement services operations transactions. The model examines how processing effort varies by transaction type, case complexity, associate proficiency, and processing location.  The hierarchical approach allows the model to distinguish variation associated with transaction characteristics and processing locations from unexplained differences among individual associates, while accounting for uncertainty in those estimates.
+
+An additional goal is to establish a baseline modeling framework that can be refined and extended to support Ascensus's agentic operations program. The initial model provides a foundation for estimating transaction processing effort and understanding the factors that influence it. Over time, this framework could incorporate additional operational data and variables to help evaluate the impact of automation and agentic capabilities, estimate potential efficiency gains, and inform operational capacity and resource planning.
+
+All R code for this solution is annotated in Appendix C.
+
+### Primary Research Question
+
+How does processing effort vary across retirement services transaction types, complexity levels, associate proficiency, and processing locations within a retirement plan operation?
+
+### Supporting Questions
+
+1. How much does processing effort vary across different transaction types?
+2. How much additional effort is associated with increased case complexity?
+3. To what extent is processing effort associated with associate proficiency?
+4. How does effort differ between locations after accounting for the other factors?
+
+### Business Context and Rationale
+
+Retirement services organizations process a large volume of transactions, including distributions, rollovers, participant loans, beneficiary changes, and other participant requests. The effort required to complete these transactions can vary substantially.
+
+Several factors contribute to these differences:
+
+* Transaction types have different processing requirements, 
+* Cases within the same transaction type can vary in complexity,
+* Associates differ in experience, training, and proficiency, and
+* Work may be performed across multiple processing locations with different operating practices, knowledge concentrations, and work assignment structures.
+
+Accurately estimating processing effort is important for several operational reasons:
+
+* **Capacity planning**: Understanding the labor requirements associated with anticipated transaction volumes.
+* **Workforce management**: Aligning staffing levels with expected workload.
+* **Productivity measurement**: Establishing more meaningful comparisons across different types of work.
+* **Operational improvement**: Identifying transaction types and complexity levels that require disproportionate effort and may benefit from process redesign or automation.
+
+Traditional estimation approaches typically rely on average processing times or fixed productivity standards. Although useful, these approaches may mask meaningful variation across transaction types, associates, and operational environments.  For example, a transaction category may have an average processing time of 30 minutes, but that average may conceal substantial differences between routine and complex cases. Similarly, associates processing the same type of transaction may have different processing times because of differences in proficiency and experience. Comparing average processing times without accounting for these factors can lead to faulty conclusions about operational performance.
+
+A hierarchical Bayesian approach provides an alternative. By modeling variation at multiple levels simultaneously, it can estimate the effects of transaction characteristics while accounting for differences among associates and processing locations. The approach also allows information to be shared via pooling across related groups, improving estimation when some categories contain relatively few observations.
+
+Partial pooling shares information across associates: an associate's estimate is pulled toward the group average, and the pull is stronger when they have fewer cases. In this dataset, every associate processed between 124 and 177 transactions, so each associate's estimate relies mostly on their own data and pooling has only a small effect. Its main benefit here is a more honest account of uncertainty, i.e. it treats associates as a sample from a larger group and estimates how much they differ from the data.
+
+## Dataset Description
+
+This project uses simulated data, with instructor approval, instead of a real-world dataset. The real data that motivated the project come from retirement plan operations. They contain confidential business information and cannot be shared outside the organization.
+
+The data used in this analysis (Table 1) are simulated from parameters chosen to reflect the structure and characteristics of a real retirement services operation:
+
+* Different baseline processing requirements across transaction types,
+* Variation in case complexity,
+* Differences in associate proficiency,
+* Unequal distribution of work across locations, and
+* Positive, right-skewed processing times.
+
+```{r table-1-variable-definitions}
+
+# Overview | Dataset Description and Design
+
+# Generate table of simulated data variables.
+
+variable_definitions <- data.frame(Variable = c("Case ID",
+                                                "Associate ID",
+                                                "Location",
+                                                "Proficiency",
+                                                "Case Type",
+                                                "Complexity",
+                                                "Effort Minutes",
+                                                "Log Effort Minutes"),
+                                   Description = c(
+                                       "Unique identifier for each transaction",
+                                       "Unique identifier for the associate processing the transaction",
+                                       "Processing location: Onshore, Offshore Captive, Offshore Vendor",
+                                       "Associate proficiency score on a scale of 1–10",
+                                       "Category of retirement services transaction",
+                                       "Case complexity: Low, Medium, High",
+                                       "Time required to process the transaction, measured in minutes",
+                                       "Natural logarithm of Effort Minutes"),
+                                   Type = c("Identifier",
+                                            "Categorical",
+                                            "Categorical",
+                                            "Continuous",
+                                            "Categorical",
+                                            "Categorical",
+                                            "Continuous",
+                                            "Continuous"))
+
+kable(variable_definitions,
+      caption = "Operational Data Variable Definitions",
+      col.names = c("Variable",
+                    "Description",
+                    "Type"),
+      digits = 2) %>%
+    kable_styling(full_width = FALSE,
+                  latex_options = "HOLD_position",
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+The complete data-generation process, including code, dataset, and ground truth parameters is publicly available in a companion GitHub repository (Minnick, 2026). The repository provides the information needed to independently reproduce the data and this analysis.
+
+An advantage of simulation is that the true data-generating parameters are known. This allows the hierarchical Bayesian model to be evaluated based on its ability to recover those parameters, providing a direct assessment of model performance that would not be possible using proprietary data alone.
+
+The simulated dataset contains 6,000 transaction records processed by 40 associates across three processing locations: Onshore, Offshore Captive, and Offshore Vendor.
+
+The unit of analysis is the individual completed transaction, with each transaction assigned to the associate who processed it.  Each transaction contains information about transaction type, case complexity, processing associate, associate proficiency, processing location, and observed processing effort measured in minutes.
+
+Six transaction types are represented:
+
+1. Distributions,
+2. Rollovers,
+3. Participant loans,
+4. Beneficiary changes,
+5. Contribution corrections, and
+6. Qualified domestic relations order (QDRO) processing.
+
+Case complexity is classified into three levels: Low, Medium, and High. The simulated workforce includes associates with varying proficiency levels and is distributed across three processing locations. The locations differ in their proficiency distributions, work allocation patterns, and underlying operational effects, creating a realistic environment in which both associate-level and location-level sources of variation contribute to observed processing effort.
+
+### Data Generation and Assumptions
+
+The dataset was generated using a set of predefined parameters designed to reflect a realistic retirement services operation (Table 2). These parameters control the effects of transaction type, case complexity, associate proficiency, processing location, and unexplained variation in processing effort. Complexity and location effects are expressed as multiplicative changes in expected processing effort, while the proficiency effect and variance parameters are specified on the log-effort scale used during data generation.
+
+Case complexity increases expected processing effort, with medium- and high-complexity transactions requiring progressively more effort than low-complexity transactions. Associate proficiency is modeled as a continuous characteristic, with higher proficiency associated with lower expected processing effort. Processing locations are assigned modest location-specific effects intended to represent differences in operating practices, knowledge concentration, and work allocation strategies. In addition, individual associates receive random effects that represent performance differences not explained by the observed predictors.
+
+A random effect is a separate adjustment for each associate, reflecting how much faster or slower they work than the factors in the model predict. The model treats the 40 associates as a sample from a larger group and estimates how much they typically differ.
+
+```{r simulation-assumptions}
+
+# Overview | Data Generation and Assumptions
+
+simulation_assumptions <- data.frame(
+  Component = c(
+    "Medium Complexity",
+    "High Complexity",
+    "Offshore Captive",
+    "Offshore Vendor",
+    "Proficiency Effect",
+    "Associate SD",
+    "Residual SD"
+  ),
+  Value = c(
+    truth_parameters$complexity$effort_multiplier[
+      truth_parameters$complexity$complexity == "Medium"
+    ],
+    truth_parameters$complexity$effort_multiplier[
+      truth_parameters$complexity$complexity == "High"
+    ],
+    truth_parameters$location$effort_multiplier[
+      truth_parameters$location$location == "Offshore Captive"
+    ],
+    truth_parameters$location$effort_multiplier[
+      truth_parameters$location$location == "Offshore Vendor"
+    ],
+    truth_parameters$proficiency_beta,
+    truth_parameters$associate_sd,
+    truth_parameters$residual_sd
+  ),
+  Interpretation = c(
+      "35 percent increase in median effort",
+      "80 percent increase in median effort",
+      "5 percent increase in median effort",
+      "10 percent increase in median effort",
+      "Change in log effort per standardized proficiency unit",
+      "Associate-level standard deviation",
+      "Transaction-level residual standard deviation"
+  )
+)
+
+kable(simulation_assumptions,
+      caption = "Simulation Parameters",
+      col.names = c("Component",
+                    "Value",
+                    "Interpretation"),
+      digits = 2) %>%
+kable_styling(full_width = FALSE,
+              latex_options = "HOLD_position",
+              bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+Baseline processing effort also varies by transaction type (Table 3) to reflect differences in the work typically required to complete each transaction.  These baselines apply to a low-complexity, onshore case with an average associate.
+
+```{r baseline-effort}
+
+# Overview | Data Generation and Assumptions
+
+# Show baseline effort values for each transaction type.
+
+kable(truth_parameters$case_type,
+      caption = "Baseline Median Processing Effort (Minutes Per Case)",
+      col.names = c("Case Type",
+                    "Baseline Median")) %>%
+kable_styling(full_width = FALSE,
+              latex_options = "HOLD_position",
+              bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+Work is not distributed uniformly across locations (Table 4). Onshore operations receive a larger share of complex transactions and generally employ more proficient associates. Offshore Captive and Offshore Vendor operations process larger proportions of routine work. These differences are incorporated probabilistically so that all locations process transactions across the full range of complexity levels.
+
+```{r data-distribution}
+
+# Overview | Data Generation and Assumptions
+
+# Show distribution of case count by complexity and location.
+
+data_distribution <- model_data %>%
+    group_by(complexity, location) %>%
+    summarise(case_count = n(), .groups = "drop") %>%
+    pivot_wider(names_from = location,
+                values_from = case_count,
+                values_fill = 0) %>%
+    mutate(Total = rowSums(across(where(is.numeric)))) %>%
+    bind_rows(summarise(.,
+                        complexity = "Total",
+                        across(where(is.numeric), sum)))
+
+kable(data_distribution,
+      caption = "Distribution of Cases by Complexity and Location",
+      col.names = c("Complexity",
+                    "Onshore",
+                    "Offshore Captive",
+                    "Offshore Vendor",
+                    "Total"),
+      digits = 0) %>%
+kable_styling(full_width = FALSE,
+              latex_options = "HOLD_position",
+              bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+# Methodology
+
+## Model Specification
+
+The model includes two levels of variation in transaction processing effort. Transaction level variation is associated with transaction type, case complexity, processing location, and associate proficiency. Associate level variation captures differences among associates that remain after accounting for these observed characteristics.
+
+### Likelihood
+
+Processing times follow a lognormal distribution, meaning the logarithm of the time follows the familiar bell curve. This fits work times, which can't be negative and have a long tail of unusually slow cases. $E_i$ represents the processing effort, in minutes, for transaction $i$.
+
+$$
+E_i \sim Lognormal(\mu_i,\sigma^2)
+$$
+
+and on the natural-log scale
+
+$$
+y_i=\log(E_i), \quad
+y_i \sim \operatorname{Normal}(\mu_i,\sigma^2)
+$$
+
+Here, $\mu_i$ represents the conditional mean of log processing effort, and $\sigma^2$ represents residual transaction level variance. On the original effort scale, $\exp(\mu_i)$ is the conditional median processing time.
+
+### Linear Predictor
+
+The model estimates processing effort as a function of transaction characteristics and associate-specific effects:
+
+$$
+\begin{aligned}
+\mu_i = \;& \beta_0
++ \beta_{\text{type}[i]}
++ \beta_{\text{complexity}[i]} \\
+& + \beta_{\text{location}[i]}
++\beta_{\text{prof}}P_i
++u_{j[i]}
+\end{aligned}
+$$
+
+where:
+
+- $\beta_0$ is the intercept,
+- $\beta_{\text{type}[i]}$ represents the transaction-type effect,
+- $\beta_{\text{complexity}[i]}$ represents the case complexity effect,
+- $\beta_{\text{location}[i]}$ represents the processing location effect,
+- $\beta_{\text{prof}}$ measures the relationship between standardized associate proficiency and processing effort,
+- $P_i$ is the standardized proficiency score for the associate processing transaction $i$, and
+- $u_{j[i]}$ is the random intercept for the associate processing transaction $i$.
+
+Reference category coding is used for categorical predictors. Beneficiary Change is the reference transaction type, Low is the reference complexity level, and Onshore is the reference processing location. A standardized proficiency score of zero represents average proficiency.
+
+### Associate Effects
+
+Associate-specific random effects are assumed to follow a common population distribution
+
+$$
+u_j \sim Normal(0,\tau^2).
+$$
+
+The variance parameter $\tau^2$ represents the remaining variation among associates after accounting for the observed transaction characteristics. This hierarchical structure allows associates with fewer observations to borrow information from the broader population via partial pooling.
+
+### Prior Distributions
+
+A prior distribution states what we consider plausible for a quantity before seeing the data. For example, our priors rule out average processing times of seconds or days while leaving room for a wide range in between.
+
+The model uses normal priors for the fixed regression coefficients and inverse gamma priors for the variance parameters.
+
+The intercept represents the median processing time for the reference case: a low-complexity beneficiary change handled onshore by an associate of average proficiency. Its prior is centered on 18 minutes, a figure drawn from the broad range of operational processing times across transaction types, including types not in this dataset. This value happens to coincide with the simulated baseline for beneficiary changes in Table 3.
+
+The prior is deliberately loose. With a standard deviation of 0.40 on the log scale, it allows reference case medians from roughly 8 to 40 minutes.
+
+The remaining regression coefficients are centered at zero.
+
+$$
+\beta_0 \sim Normal(\log(18),0.16), \quad  \beta_r \sim Normal(0,0.16)
+$$
+
+The associate random effects and variance parameters have the following priors:
+
+$$
+u_j \mid \tau^2 \sim Normal(0,\tau^2), \quad \sigma^2 \sim IG(2,0.05), \quad \tau^2 \sim IG(2,0.01)
+$$
+
+The normal prior variance of 0.16 corresponds to a standard deviation of 0.40. The inverse gamma priors are specified on the variance parameters, not their standard deviations. 
+
+These priors allow meaningful variation across transaction types, complexity levels, processing locations, and associates. I evaluated their suitability through prior predictive simulation before fitting the model, which I summarize in Table 5.  See Appendix A for prior suitability check code.
+
+```{r prior-predictive-range}
+
+# Model Specification | Prior Distributions
+
+# Generate summary of prior predictive range of values.
+
+time_distribution <- data.frame(Range = c("Below 5 minutes",
+                                          "5-180 minutes",
+                                          "Above 180 minutes"),
+                                Probability = c("6.8%", "92.6%", "0.5%"))
+
+kable(time_distribution,
+      caption = "Prior Predictive Operational Range Check",
+      col.names = c("Range",
+                    "Probability"),
+      digits = 0) %>%
+kable_styling(full_width = FALSE,
+              latex_options = "HOLD_position",
+              bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+The prior predictive check generates hypothetical processing times using draws from the prior distributions, without using the observed response values.  Approximately 92.6% of simulated processing times fell within the expected operational range of 5 to 180 minutes. Approximately 6.8% fell below five minutes, while 0.5% exceeded 180 minutes.  These results confirm the prior specification keeps processing times within a plausible operational range while still allowing flexibility to represent differences among transaction types, complexity levels, locations, and associates.
+
+### Conditional Posterior Distributions
+
+The posterior distribution is the updated belief about a quantity after combining the prior with the data. A narrow posterior means the data pinned the value down. A wide one means real uncertainty remains.
+
+The fixed regression coefficients and associate level random effects are jointly sampled from a multivariate normal conditional posterior distribution. This joint sampling approach accounts for the relationship between the fixed and associate level effects while allowing the model to estimate both components simultaneously.
+
+The combined parameter vector and design matrix is
+
+$$
+\boldsymbol{\theta} =
+\begin{bmatrix}
+\boldsymbol{\beta}\\
+\mathbf{u}
+\end{bmatrix},
+\qquad
+\mathbf{W}=[\mathbf{X}\ \mathbf{Z}].
+$$
+
+The prior mean and covariance matrix are:
+
+$$
+\mathbf{m}_0 =
+\begin{bmatrix}
+\log(18)\\
+0\\
+\vdots\\
+0
+\end{bmatrix},
+\qquad
+\mathbf{D} =
+\begin{bmatrix}
+0.16\mathbf{I}_p & 0\\
+0 & \tau^2\mathbf{I}_J
+\end{bmatrix}.
+$$
+
+The joint conditional posterior distribution is
+
+$$
+\boldsymbol{\theta}\mid\cdots
+\sim \operatorname{Normal}(\mathbf{m},\mathbf{P}^{-1}),
+$$
+
+where the posterior precision matrix is:
+
+$$
+\mathbf{P} =
+\frac{\mathbf{W}^{T}\mathbf{W}}{\sigma^2}
++\mathbf{D}^{-1},
+$$
+
+and the posterior mean is:
+
+$$
+\mathbf{m} =
+\mathbf{P}^{-1}
+\left(
+\frac{\mathbf{W}^{T}\mathbf{y}}{\sigma^2}
++\mathbf{D}^{-1}\mathbf{m}_0
+\right).
+$$
+
+The joint parameter vector is sampled from this multivariate normal distribution during each Gibbs sampling iteration. The fixed regression coefficients and associate level random effects are then separated for storage and subsequent variance updates.
+
+The two variance parameters are updated one at a time, given the current values of everything else.  The residual variance is updated using the model's leftover errors $e_i = y_i - \mu_i$, from the most recent draw of the coefficients and associate effects:
+
+$$
+\sigma^2 \mid \cdots \sim IG\left(2 + \frac{N}{2},\; 0.05 + \frac{1}{2}\sum_{i=1}^{N} e_i^2\right)
+$$
+The associate level variance is updated using the current associate effects:
+ 
+$$
+\tau^2 \mid \cdots \sim IG\left(2 + \frac{J}{2},\; 0.01 + \frac{1}{2}\sum_{j=1}^{J} u_j^2\right)
+$$
+
+Here $N = 6000$ is the number of transactions and $J = 40$ is the number of associates, and the symbol $\cdots$ means "given all other parameters and the data." If the errors are large, the sampler is pushed toward a larger $\sigma^2$, and if the associate effects are spread widely, it is pushed toward a larger $\tau^2$.
+
+## Model Assumptions
+
+The model's results depend on the following assumptions:
+
+* **Skewed times.** Processing times follow a lognormal distribution: most cases cluster at shorter times, with a tail of longer ones.
+* **Equal variability.** On the log scale, unexplained variation is the same for every transaction type, complexity level, location and associate (examined with stress test).
+* **Consistent effects.** Each factor multiplies effort by the same amount regardless of the others. For example, high complexity has the same proportional effect on a QDRO as on a rollover (examined with stress test).
+* **Proficiency trend.** Each one standard deviation (about 1.6 points) increase in proficiency changes effort by the same percentage across the whole scale.
+* **Associate differences.** Unexplained differences among associates follow a bell-shaped distribution, are unrelated to the other factors, and apply equally to all types of work.
+* **Independent cases.** After accounting for these factors and the associate, one case's processing time tells us nothing more about another's.
+* **No separate exception group.** Routine and problem cases come from the same distribution (examined with stress test).
+
+These assumptions may make the model simpler than real operations, and it is not obvious in advance which to relax first. Equal variability is a good example. It may seem unlikely across all transaction types, but some types may be similar enough to share a variability level, while others differ. This model is a starting point built to learn the method and to be refined. The stress test in this report was a first step toward deciding which assumptions matter most, since it showed which departures changed the workload estimate most. With operational data, the next step would be to compare how spread out processing times are across transaction types and complexity levels, and to relax one assumption at a time, checking the effect on the results.
+
+## Model Implementation
+
+Because the posterior can't be calculated directly, I use Markov chain Monte Carlo (MCMC). This is a computer method that takes thousands of random steps, each guided by the previous one and the data, and builds up a picture of the posterior from where the steps land. Gibbs sampling, used here, is one version, which updates one group of unknowns at a time.
+
+### Gibbs Sampler
+
+The Gibbs sampler was implemented in R using the conditional distributions described in the previous section. The implementation updates four groups of parameters during each iteration:
+
+1. Fixed effects ($\beta$),
+2. Associate level random effects ($u$),
+3. Residual variance ($\sigma^2$), and
+4. Associate level variance ($\tau^2$).
+
+The algorithm begins by constructing the response vector and design matrix, initializing all model parameters, and allocating storage for posterior samples.
+
+Each Gibbs sampling iteration produces updated estimates of the regression coefficients, associate-specific effects, and variance parameters. As the algorithm progresses, these draws collectively approximate the joint posterior distribution. By retaining the draws after the initial burn-in period, the analysis obtains a sample that can be used to summarize parameter uncertainty and generate predictions.
+
+```{r data-objects}
+
+# Model Implementation | Gibbs Sampler
+
+# Define the response variable using the natural logarithm
+# of processing effort.
+
+y <- model_data$log_effort_minutes
+
+# Construct the fixed-effects design matrix.
+
+X <- model.matrix(~ case_type + complexity + location + proficiency_z,
+                  data = model_data)
+
+# Convert associate identifiers into integer indices.
+
+associate_index <- as.integer(model_data$associate_id)
+
+# Construct the random-effects design matrix.
+
+Z <- model.matrix(~ associate_id - 1,
+                  data = model_data)
+
+# Combine the fixed-effects and associate-level design matrices into a 
+# single matrix for joint sampling.
+
+W <- cbind(X, Z)
+
+# Store the number of transactions, fixed-effect coefficients, and 
+# individual associates.
+
+N <- length(y)
+
+p <- ncol(X)
+
+J <- ncol(Z)
+
+# Precompute cross-products used in the multivariate normal posterior calculation.
+
+WtW <- crossprod(W)
+
+Wty <- crossprod(W, y)
+
+```
+
+```{r run-gibbs-function}
+
+# Model Implementation | Gibbs Sampler
+
+# Define run_gibbs function.
+
+run_gibbs <- function(seed,
+                      n_iter = 6000,
+                      burn_in = 1000,
+                      a_tau = 2,
+                      b_tau = 0.01) {
+
+    # Initialization.
+
+    set.seed(seed)
+
+    # Prior specifications.
+    # Fixed effects:
+    # Intercept ~ Normal(log(18), 0.16)
+    # Other coefficients ~ Normal(0, 0.16)
+
+    prior_beta_mean <- c(log(18), rep(0, p - 1))
+    prior_beta_var  <- rep(0.16, p)
+
+    # Residual variance ~ Inverse-Gamma(2, 0.05)
+
+    a_sigma <- 2
+    b_sigma <- 0.05
+
+    # Initial values.
+
+    beta <- rnorm(p, mean = prior_beta_mean, sd = sqrt(prior_beta_var))
+
+    u <- rep(0, J)
+
+    sigma2 <- runif(1, 0.05, 1)
+    
+    tau2   <- runif(1, 0.005, 1)
+
+    keep <- n_iter - burn_in
+
+    beta_s <- matrix(NA, keep, p, dimnames = list(NULL, colnames(X)))
+
+    u_s <- matrix(NA, keep, J, dimnames = list(NULL, levels(model_data$associate_id)))
+
+    sigma2_s <- numeric(keep)
+    
+    tau2_s   <- numeric(keep)
+
+    # Precompute fixed-effect prior precision.
+
+    beta_prior_precision <- 1 / prior_beta_var
+
+    for (iter in 1:n_iter) {
+
+        # Jointly sample fixed effects and associate effects
+        # from their conditional multivariate normal posterior.
+
+        P <- WtW / sigma2 + diag(c(beta_prior_precision, rep(1 / tau2, J)))
+
+        # Incorporate the nonzero prior mean for the intercept.
+
+        prior_rhs <- c(prior_beta_mean * beta_prior_precision, rep(0, J))
+
+        rhs <- Wty / sigma2 + prior_rhs
+
+        # Cholesky decomposition.
+
+        R <- chol(P)
+
+        m <- backsolve(R, forwardsolve(t(R), rhs))
+
+        # Generate joint posterior draw.
+
+        theta <- as.vector(m + backsolve(R, rnorm(p + J)))
+
+        # Separate parameter draws.
+
+        beta <- theta[1:p]
+        
+        u <- theta[(p + 1):(p + J)]
+
+        # Calculate residuals.
+
+        e <- y - as.vector(W %*% theta)
+
+        # Sample residual variance.
+
+        sigma2 <- 1 / rgamma(1, 
+                             shape = a_sigma + N / 2, 
+                             rate = b_sigma + sum(e^2) / 2)
+
+        # Sample associate-level variance.
+
+        tau2 <- 1 / rgamma(1,
+                           shape = a_tau + J / 2,
+                           rate = b_tau + sum(u^2) / 2)
+
+        # Retain draws after burn-in.
+
+        if (iter > burn_in) {
+
+            k <- iter - burn_in
+
+            beta_s[k, ] <- beta 
+            
+            u_s[k, ] <- u
+            
+            sigma2_s[k] <- sigma2
+            
+            tau2_s[k] <- tau2
+            
+        }
+    }
+
+    list(beta = beta_s, u = u_s, sigma2 = sigma2_s, tau2 = tau2_s)
+    
+}
+
+```
+
+```{r run-chains}
+
+# Model Implementation | Gibbs Sampler
+
+# Run four independent Gibbs sampling chains.
+
+chains <- lapply(101:104, run_gibbs)
+
+```
+
+The sampling configuration (Table 6) includes four independent Markov chains, each consisting of 6,000 iterations. The first 1,000 iterations of each chain were discarded as burn-in, leaving 5,000 retained posterior draws per chain and 20,000 draws across all four chains. The retained draws were combined for posterior inference, parameter estimation, and predictive analysis.
+
+```{r sampling-config}
+
+# Model Implementation | Gibbs Sampler
+
+# Show sampling configuration summary.
+
+sampling_config <- data.frame(Item = c("Number of chains",
+                                       "Iterations per chain",
+                                       "Burn-in per chain",
+                                       "Retained draws per chain",
+                                       "Total retained draws"),
+                              Value = c(4, 6000, 1000, 5000, 20000))
+
+  kable(sampling_config,
+        caption = "Sampling Configuration",
+        col.names = c("Item", "Value"),
+        digits = 2) %>%
+kable_styling(full_width = FALSE,
+              latex_options = "HOLD_position",
+              bootstrap_options = c("striped", "hover", "condensed"))    
+  
+```
+
+```{r build-rhat}
+
+# Model Implementation | Gibbs Sampler
+
+# Build the R-hat object.
+
+mc <- mcmc.list(
+    
+    lapply(chains, function(ch) {
+      
+        mcmc(cbind(ch$beta, sigma = sqrt(ch$sigma2), tau = sqrt(ch$tau2)))
+        
+    }
+    
+))
+
+```
+
+# Results
+
+## Convergence Diagnostics
+
+### R-Hat and ESS
+
+R-hat checks whether independent runs of the sampler arrive at the same answer, with values near 1.00 being good. Effective sample size (ESS) is how many independent draws the results are worth, since consecutive draws are partly repeats.
+
+The results indicate good agreement among the four chains (Table 7), with R-hat values close to 1.00 across the model parameters. Effective sample sizes were also generally high, suggesting that the sampler produced a substantial amount of information for posterior estimation.
+
+```{r compute-diagnostics}
+
+# Model Implementation | Convergence Diagnostics | R-Hat and ESS
+
+# Show R-Hat and ESS diagnostics.
+
+diag_table <- data.frame(Parameter = c("Intercept", "Distribution", "Rollover",
+                                       "Participant Loan", "Contribution Correction", "QDRO",
+                                       "Medium Complexity", "High Complexity", "Offshore Captive",
+                                       "Offshore Vendor", "Proficiency", "Sigma", "Tau"),
+                         Rhat = unname(sprintf("%.3f", gelman.diag(mc, multivariate = FALSE)$psrf[,1])), 
+                         ESS = unname(effectiveSize(mc)))
+
+kable(diag_table,
+      caption = "R-hat and ESS Convergence Diagnostics",
+      col.names = c("Parameter",
+                    "Rhat",
+                    "ESS"),
+      digits = 3) %>%
+kable_styling(full_width = FALSE,
+              latex_options = "HOLD_position",
+              bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+The associate level standard deviation parameter (Tau) had a lower effective sample size (ESS) of approximately 13,994 compared with the other model parameters, which ranged from approximately 19,497 to 20,870. This indicates somewhat greater autocorrelation in the Tau posterior draws, resulting in fewer effectively independent samples. However, its ESS remains above commonly used diagnostic thresholds, and its R-hat value of 1.00 indicates good convergence.
+
+Some ESS values exceed 20,000. ESS is the equivalent number of independent draws, and slightly exceeding the actual count can happen.
+
+```{r combine-chains}
+
+# Model Implementation | Convergence Diagnostics | R-Hat and ESS
+
+# Combine chains.
+
+beta_post <- do.call(rbind, lapply(chains, `[[`, "beta"))
+
+u_post <- do.call(rbind, lapply(chains, `[[`, "u"))
+
+sigma2_post <- unlist(lapply(chains, `[[`, "sigma2"))
+
+tau2_post <- unlist(lapply(chains, `[[`, "tau2"))
+
+```
+
+### Trace Plots
+
+A trace plot shows the value the sampler produced at each step, in order, for one parameter. If the sampler is working well, the line should wander around a steady level without drifting, trending, or getting stuck. Particular attention was given to the intercept, proficiency effect, location effects, and variance parameters because these quantities represent the primary fixed and random components of the model. Overall, the chains exhibited stable behavior after burn-in with no evidence of systematic drift or non-stationarity.
+
+```{r generate-mcmc-df}
+
+# Model Implementation | Convergence Diagnostics | Trace Plots
+
+# Generate mcmc data frame.
+
+n_keep <- nrow(chains[[1]]$beta)
+
+mcmc_df <- data.frame(chain = factor(rep(seq_along(chains), each = n_keep)),
+                      iteration = rep(seq_len(n_keep), times = length(chains)),
+                      intercept = beta_post[, 1],
+                      distribution = beta_post[, 2],
+                      rollover = beta_post[, 3],
+                      participant_loan = beta_post[, 4],
+                      contribution_correction = beta_post[, 5],
+                      qdro = beta_post[, 6],
+                      complexity_medium = beta_post[, 7],
+                      complexity_high = beta_post[, 8],
+                      offshore_captive = beta_post[, 9],
+                      offshore_vendor = beta_post[, 10],
+                      proficiency = beta_post[, 11],
+                      sigma2 = sigma2_post,
+                      tau2 = tau2_post)
+
+```
+
+Figure 1 shows the sampling path for the associate variance, the parameter with the lowest effective sample size. The four chains move freely around the same range with no drift or sticking. 
+
+Trace plots for the other parameters are in Appendix B.
+
+```{r trace-plot, fig.cap = "Trace plot for associate variance."}
+
+# Model Implementation | Convergence Diagnostics | Trace Plots
+
+# Generate trace plot for associate variance.
+
+trace_plot(mcmc_df, "tau2", "Associate Variance")
+
+```
+
+### Posterior Densities
+
+Figure 2 shows the posterior density for each chain, which agree closely.
+
+```{r density-plots, fig.height = 4, fig.cap = "Density plots for each chain."}
+
+d1 <- density_by_chain(mcmc_df, "intercept", "Intercept")
+d2 <- density_by_chain(mcmc_df, "proficiency", "Proficiency")
+d3 <- density_by_chain(mcmc_df, "offshore_captive", "Offshore Captive")
+d4 <- density_by_chain(mcmc_df, "offshore_vendor", "Offshore Vendor")
+d5 <- density_by_chain(mcmc_df, "sigma2", "Residual Variance")
+d6 <- density_by_chain(mcmc_df, "tau2", "Associate Variance")
+
+(d1 + d2 + d3) / (d4 + d5 + d6) +
+    plot_layout(guides = "collect") & 
+    theme(legend.position = "bottom")
+
+```
+
+## Posterior Summaries
+
+The posterior estimates indicate substantial differences in processing effort across transaction types (Table 8). The posterior mean coefficient of 1.35 implies that the median processing effort for QDRO transactions is approximately 3.9 times that of Beneficiary Change transactions after controlling for other model characteristics. Contribution Corrections and Participant Loans also exhibit substantially higher estimated processing requirements than the reference transaction type.
+
+```{r posterior-summaries}
+
+# Model Implementation | Convergence Diagnostics | Posterior Summaries
+
+# Generate and show posterior summaries.
+
+beta_summary <- data.frame(
+    Parameter = c("Intercept", "Distribution", "Rollover",
+                  "Participant Loan", "Contribution Correction", "QDRO",
+                  "Medium Complexity", "High Complexity", "Offshore Captive",
+                  "Offshore Vendor", "Proficiency"),
+    Mean = unname(apply(beta_post, 2, mean)),
+    SD = unname(apply(beta_post, 2, sd)),
+    Lower95 = unname(apply(beta_post, 2, quantile, 0.025)),
+    Upper95 = unname(apply(beta_post, 2, quantile, 0.975)))
+
+kable(beta_summary,
+      caption = "Posterior Summaries",
+      col.names = c("Parameter",
+                    "Mean",
+                    "SD",
+                    "Lower95",
+                    "Upper95"),
+      digits = 2) %>%
+    kable_styling(full_width = FALSE,
+                  latex_options = "HOLD_position",
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+Case complexity has a meaningful relationship with processing effort. Medium-complexity transactions are associated with approximately 37% higher median effort than low-complexity transactions, while high-complexity transactions are associated with approximately 85% higher median effort.
+
+The proficiency coefficient is negative, indicating that higher proficiency is associated with lower processing effort. The posterior mean of -0.13 corresponds to approximately 12% lower median effort for each one-unit increase in standardized proficiency, holding other model characteristics constant.
+
+Both Offshore Captive and Offshore Vendor have positive estimated location effects relative to Onshore processing. Their posterior means correspond to approximately 9% and 10% higher median effort, respectively. However, these estimates exhibit considerably more uncertainty than the transaction type and complexity effects.
+
+The posterior credible intervals for the location coefficients were centered on positive values but included zero, indicating greater uncertainty regarding the magnitude of the location effects than for transaction type or complexity effects.
+
+## Parameter Recovery
+
+The parameter recovery assessment (Table 9) shows that the hierarchical model successfully recovered most of the underlying parameters used to generate the simulated data. Nine of ten slope coefficients fell within their 95% credible intervals. High complexity was slightly overestimated (0.62 vs. 0.59). The intercept, true value 2.89, also fell just outside its interval.  The 40 associates averaged slightly faster than zero, and the intercept absorbs that.  The model also accurately recovered the residual and associate level standard deviations, with posterior means matching their respective true values.
+
+```{r recovery-table}
+
+# Results and Parameter Recovery
+
+# Generate parameter recovery table.
+
+recovery_df <- data.frame(
+  Parameter = c("Intercept", "Distribution", "Rollover", "Participant Loan",
+                "Contribution Correction", "QDRO", "Medium Complexity",
+                "High Complexity", "Offshore Captive", "Offshore Vendor",
+                "Proficiency"),
+  True_Value = c(log(18),
+                 log(20 / 18),
+                 log(28 / 18),
+                 log(35 / 18),
+                 log(45 / 18),
+                 log(70 / 18),
+                 log(1.35),
+                 log(1.80),
+                 log(1.05),
+                 log(1.10),
+                 -0.12),
+  Posterior_Mean = beta_summary$Mean,
+  Lower95 = beta_summary$Lower95,
+  Upper95 = beta_summary$Upper95)
+
+recovery_df$Within_Interval <- ifelse(recovery_df$True_Value >= recovery_df$Lower95 &
+                                      recovery_df$True_Value <= recovery_df$Upper95,
+                                      "Yes", "No")
+
+sigma_post <- sqrt(sigma2_post)
+tau_post   <- sqrt(tau2_post)
+
+variance_recovery <- data.frame(
+  Parameter = c("Residual SD", "Associate SD"),
+  True_Value = c(truth_parameters$residual_sd,
+                 truth_parameters$associate_sd),
+  Posterior_Mean = c(mean(sigma_post), mean(tau_post)),
+  Lower95 = c(unname(quantile(sigma_post, 0.025)),
+              unname(quantile(tau_post, 0.025))),
+  Upper95 = c(unname(quantile(sigma_post, 0.975)),
+              unname(quantile(tau_post, 0.975))))
+
+variance_recovery$Within_Interval <-
+  ifelse(variance_recovery$True_Value >= variance_recovery$Lower95 &
+         variance_recovery$True_Value <= variance_recovery$Upper95, "Yes", "No")
+
+recovery_all <- rbind(recovery_df, variance_recovery)
+
+kable(recovery_all,
+      caption = "Parameter Recovery Summary",
+      col.names = c("Parameter", "True Value", "Posterior Mean",
+                    "Lower95", "Upper95", "True Value Inside Interval"),
+      digits = 3,
+      row.names = FALSE) %>%
+  kable_styling(full_width = FALSE,
+                latex_options = "HOLD_position",
+                bootstrap_options = c("striped", "hover", "condensed")) %>%
+  pack_rows("Coefficients (log scale)", 1, 11) %>%
+  pack_rows("Standard deviations (log scale)", 12, 13)
+
+```
+
+The location effects exhibited greater uncertainty (Figure 3). The main cause is that location is a property of the associate, not the transaction. The model compares groups of 15, 15 and 10 people, and more transactions per person won't remove the differences between people.
+
+```{r recovery-plot, fig.cap = "Parameter recovery plot for the processing effort model."}
+
+# Results and Parameter Recovery
+
+# Generate parameter recovery plot.
+
+ggplot(filter(recovery_df, Parameter != "Intercept"), aes(y = reorder(Parameter, Posterior_Mean))) +
+    geom_errorbarh(aes(xmin = Lower95, xmax = Upper95, 
+                       color = "95% Credible Interval"),
+                   height = 0.2) +
+    geom_point(aes(x = Posterior_Mean, color = "Posterior Mean"), size = 3) +
+    geom_point(aes(x = True_Value, color = "True Value"), size = 3, shape = 18) +
+    scale_color_manual(name = NULL, values = c("Posterior Mean" = "#1F4E79",
+                                               "95% Credible Interval" = "#1F4E79",
+                                               "True Value" = "red")) +
+    labs(title = "Parameter Recovery",
+         x = "Coefficient Value",
+         y = NULL) +
+    theme_effort() +
+    theme(legend.position = "bottom")
+
+```
+
+It is important to note that parameter recovery was evaluated using a single simulated dataset with known underlying values. Although the results demonstrate that the model can recover the parameters under these simulated conditions, they do not establish consistent performance across different datasets. Additional simulation studies using repeated datasets would be necessary to formally evaluate the model's calibration and the coverage of its credible intervals.
+
+## Associate Effects
+
+Figure 4 shows the estimated effect for each of the 40 associates, ordered from fastest to slowest, with 95% credible intervals. Red diamonds mark the true simulated values. The model recovers the ranking of associates well, and most intervals contain the true value. The estimates are slightly less spread out than the true effects because of a small amount of partial pooling, and they run slightly higher overall because associate effects and the intercept are not separately identified.
+
+```{r associate-effects, fig.height = 6, fig.cap = "Plot of associate effects."}
+
+a <- truth_parameters$associates
+
+assoc_df <- data.frame(
+  associate_id = colnames(u_post),
+  Mean    = apply(u_post, 2, mean),
+  Lower95 = apply(u_post, 2, quantile, 0.025),
+  Upper95 = apply(u_post, 2, quantile, 0.975))
+
+assoc_df <- merge(assoc_df,
+                  a[, c("associate_id", "associate_effect")],
+                  by = "associate_id")
+
+# Sort associates from fastest to slowest
+
+assoc_df$associate_id <- reorder(assoc_df$associate_id, assoc_df$Mean)
+
+ggplot(assoc_df, aes(y = associate_id)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_errorbar(aes(xmin = Lower95, xmax = Upper95),
+                width = 0, color = "#4F81BD", orientation = "y") +
+  geom_point(aes(x = Mean, color = "Posterior mean"), size = 1.8) +
+  geom_point(aes(x = associate_effect, color = "True value"),
+             shape = 18, size = 2) +
+  scale_color_manual(name = NULL,
+                     values = c("Posterior mean" = "#1F4E79",
+                                "True value" = "red")) +
+  labs(title = "Associate Effects",
+       x = "Associate effect (log scale)", y = NULL) +
+  theme_effort() +
+  theme(axis.text.y = element_text(size = 6))
+
+```
+
+## QDRO Stress Test
+
+The parameter recovery test used data built with the same structure as the model, which is a best-case scenario. To test a less favorable one, I generated a second set of processing times for the same cases and associates, adding three features the model does not account for:
+
+* High-complexity QDRO cases take an additional 40% longer, 
+* QDRO processing times vary more than those of other transaction types, and
+* Some cases encounter exceptions and take three times as long (10% of QDROs and 3% of other cases).
+
+I then fit the original model, unchanged, to the new data and compared its estimate of annual QDRO workload (10,000 cases) with the true value implied by the simulation (Table 10). The model underestimated workload by about 4,201 hours, or 16.5%, and its credible interval did not include the true value. A credible interval reflects uncertainty only if the model's assumptions hold. It does not account for the possibility that the model itself is wrong.
+
+```{r}
+
+set.seed(2026)
+
+q  <- model_data$case_type == "QDRO"
+
+hi <- model_data$complexity == "High"
+
+a  <- truth_parameters$associates
+
+base <- setNames(truth_parameters$case_type$baseline_median, truth_parameters$case_type$case_type)
+
+cx <- setNames(truth_parameters$complexity$effort_multiplier, truth_parameters$complexity$complexity)
+
+lc <- setNames(truth_parameters$location$effort_multiplier, truth_parameters$location$location)
+
+mu <- log(base[as.character(model_data$case_type)]) +
+    log(cx[as.character(model_data$complexity)]) +
+    log(lc[as.character(model_data$location)]) +
+    truth_parameters$proficiency_beta * model_data$proficiency_z +
+    a$associate_effect[match(model_data$associate_id, a$associate_id)]
+
+mu  <- mu + log(1.4) * (q & hi)          # 1. hard QDROs are extra hard
+
+sdv <- ifelse(q, 0.60, 0.30)             # 2. QDRO times vary more
+
+pr  <- ifelse(q, 0.10, 0.03)             # 3. exception rate
+
+y_stress <- rnorm(length(mu), mu, sdv) + log(3) * rbinom(length(mu), 1, pr)
+
+true_hours <- mean((exp(mu + sdv^2 / 2) * (1 + 2 * pr))[q]) * 10000 / 60
+
+y_main <- y; Wty_main <- Wty
+
+y <- y_stress; Wty <- crossprod(W, y)    # run_gibbs reads these
+
+stress <- lapply(101:104, run_gibbs)
+
+y <- y_main; Wty <- Wty_main             # restore
+
+b  <- do.call(rbind, lapply(stress, `[[`, "beta"))
+
+u  <- do.call(rbind, lapply(stress, `[[`, "u"))
+
+s2 <- unlist(lapply(stress, `[[`, "sigma2"))
+
+hours <- sapply(seq_along(s2), function(s)
+    
+    mean(exp(as.vector(X[q, ] %*% b[s, ]) + u[s, associate_index[q]] + s2[s] / 2)) * 10000 / 60)
+
+# c(true = true_hours, estimate = mean(hours), quantile(hours, c(0.025, 0.975)))
+
+stress_summary <- data.frame(
+  Measure = c("True value",
+              "Model estimate",
+              "95% credible interval, lower",
+              "95% credible interval, upper"),
+  Hours = c(true_hours,
+            mean(hours),
+            unname(quantile(hours, 0.025)),
+            unname(quantile(hours, 0.975)))
+)
+
+kable(stress_summary,
+      caption = "Stress Test: Annual QDRO Hours",
+      col.names = c("Measure", "Annual QDRO Hours"),
+      digits = 0,
+      format.args = list(big.mark = ",")) %>%
+  kable_styling(full_width = FALSE,
+                latex_options = "HOLD_position",
+                bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+The main weak spot is that the model assumes every case type is equally unpredictable. The model has one "noise" setting $\sigma$ that is shared by all six types. This matters because a few very long cases pull the average up, and total hours depend on the average. If the model thinks QDROs are steadier than they are, it undercounts those long cases.
+
+The model's handling of complexity may be a problem as well.  It works the same for every case type. "High" applies one multiplier whether the case is a beneficiary change or a QDRO. But if hard QDROs are extra hard, it misses that.  These are opportunities for model specification improvement.
+
+## Evaluating Agentic AI Opportunities
+
+A practical application of the hierarchical Bayesian model is evaluating the potential impact of process automation initiatives. Retirement services organizations increasingly explore the use of agentic AI to automate portions of transaction processing, yet the expected benefits are often uncertain due to variation in transaction characteristics, workforce composition, and operational practices.
+
+To illustrate how the model can support decision-making, a hypothetical automation initiative was evaluated for QDRO processing. QDRO transactions were selected because they represent the highest effort transaction type in the dataset, making it an attractive automation candidate due to a combination of higher processing effort and complex, document-intensive work.
+
+The hierarchical Bayesian model serves as the foundation of the forecasting exercise. The model estimates processing effort, but it does not estimate automation effectiveness itself. Automation effectiveness is treated as a separate assumption applied to the posterior effort estimates.
+
+The forecast assumes 10,000 QDRO transactions with the same mix of complexity, processing locations and associates as the 990 QDRO cases in the dataset. Changes in any of these, such as more complex cases or staffing turnover, are not reflected in the intervals.
+
+As a check, the average QDRO processing time observed in the dataset implies 16,829 hours for 10,000 transactions, within 0.5% of the model's 16,758. The two should agree closely because the model was fit to these data. The check confirms the calculation is set up correctly and does not show how well the forecast would hold in other circumstances.
+
+```{r prepare-qdro-data}
+
+# Evaluating Agentic AI Opportunities | Prepare QDRO Data
+
+# Build the QDRO inputs from the full data.
+
+qdro_rows <- model_data$case_type == "QDRO"
+
+X_qdro    <- X[qdro_rows, ]
+
+id_qdro   <- associate_index[qdro_rows] 
+
+stopifnot(ncol(X_qdro) == ncol(beta_post),
+          nrow(X_qdro) == length(id_qdro),
+          max(id_qdro) <= ncol(u_post))
+
+```
+
+### Automation Effectiveness
+
+To evaluate the potential impact of agentic AI on QDRO processing effort, an automation effectiveness assumption was represented using a Beta(6,14) probability distribution (Table 11). The Beta(6,14) distribution is a placeholder, not an empirical estimate. It was chosen to have a mean of 30% and to allow a plausible range, with a 95% interval of about 13% to 51%. Under this assumption, there is about a 16% chance that effectiveness exceeds 40%, and about a 1% chance that it falls below 10%. The distribution is restricted to values between 0% and 100%, so it cannot represent automation that adds work, for example through human review or rework of errors. Pilot results should replace it as they become available.
+
+```{r automation-assumptions}
+
+set.seed(2027)
+
+# Evaluating Agentic AI Opportunities | Automation Effectiveness
+
+# Generate automation effectiveness draws from Beta(6,14) distribution.
+# Each draw represents a possible percentage reduction in processing effort.
+
+automation_rate <- rbeta(nrow(beta_post),
+                         shape1 = 6,
+                         shape2 = 14)
+
+automation_assumption <- data.frame(Mean = mean(automation_rate),
+                                    SD = sd(automation_rate),
+                                    Lower95 = unname(quantile(automation_rate, 0.025)),
+                                    Upper95 = unname(quantile(automation_rate, 0.975)))
+
+kable(automation_assumption,
+      caption = "Automation Assumption",
+      col.names = c("Mean", "SD", "Lower 95%", "Upper 95%"),
+      digits = 2) %>% 
+    kable_styling(full_width = FALSE,
+                  latex_options = "HOLD_position",
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+As shown in Figure 5, the distribution is concentrated around reductions of approximately 20% to 40%, with a smaller probability assigned to substantially lower or higher outcomes. The resulting uncertainty is carried through the predictive simulation to estimate potential hours saved and remaining processing effort.
+
+This is a hypothetical example. Actual automation effectiveness will depend on factors such as transaction complexity, the capabilities of the agentic solution, exception rates, human review requirements, and the proportion of processing activities that can be successfully automated. The distribution provides a starting point for scenario analysis and can be refined as operational evidence becomes available.
+
+```{r automation-distribution, fig.cap = "Distribution of automation effectiveness."}
+
+# Evaluating Agentic AI Opportunities | Automation Effectiveness
+
+# Generate automation effectiveness plot.
+
+automation_df <- data.frame(Automation_Rate = automation_rate)
+
+ggplot(automation_df, aes(x = Automation_Rate)) +
+    geom_density(fill = "#4F81BD", alpha = 0.6) +
+    labs(title = "Assumed Agentic AI Automation Effectiveness",
+         x = "Percent Reduction in Processing Effort",
+         y = "Density") +
+    theme_effort()
+
+```
+
+### Predictive Simulation and Sensitivity Analysis
+
+```{r}
+
+set.seed(2028)
+
+# Evaluating Agentic AI Opportunities | Predictive Simulation and Sensitivity Analysis
+
+# Baseline hours, plus a check against the raw data.
+
+S <- nrow(beta_post)
+
+base_hours <- sapply(seq_len(S), function(s) {
+
+  mu <- as.vector(X_qdro %*% beta_post[s, ]) + u_post[s, id_qdro]
+
+  expected_effort <- exp(mu + sigma2_post[s] / 2)
+
+  mean(expected_effort) * 10000 / 60
+
+})
+
+observed_hours <- mean(model_data$effort_minutes[qdro_rows]) * 10000 / 60
+
+saved_hours <- base_hours * automation_rate
+
+remaining_hours <- base_hours - saved_hours
+
+```
+
+Under the assumed annual volume of 10,000 QDRO transactions, the model estimates approximately 16,758 annual processing hours before automation (Table 12). Applying the automation effectiveness assumption results in estimated average savings of approximately 5,042 hours annually.  Increasing the rate of automation effectiveness increases the potential savings, with a credible interval provided for each rate.
+
+Two sources of uncertainty feed these results, and they differ in size. Uncertainty from the effort model is small: the baseline estimate is 16,758 hours with a 95% interval of 16,383 to 17,136, about $\pm$ 2%. Uncertainty about automation effectiveness is large: hours saved range from about 2,100 to 8,600. The width of the savings interval comes almost entirely from the assumed effectiveness, which this dataset says nothing about. The fixed-effectiveness rows in Table 12 show the same thing: their intervals are narrow because they reflect only uncertainty in the effort model. The most valuable next step is to gather evidence on how much effort automation actually removes, e.g. a pilot.
+
+The analysis should be interpreted as a hypothetical example.  As noted above, actual benefits would depend on implementation effectiveness, the proportion of work suitable for automation, exception handling requirements, and the operational impact of human review.
+
+```{r comparison-table}
+
+# Evaluating Agentic AI Opportunities | Predictive Simulation and Sensitivity Analysis
+
+# Generate comparison table.
+
+summ <- function(x) {
+
+  c(Mean    = mean(x),
+    Lower95 = unname(quantile(x, 0.025)),
+    Upper95 = unname(quantile(x, 0.975)))
+
+}
+
+scenarios <- list("Baseline hours" = base_hours,
+                  "Estimated hours saved" = saved_hours,
+                  "Remaining after automation" = remaining_hours)
+
+for (r in c(0.1, 0.2, 0.3, 0.4, 0.5)) {
+
+  scenarios[[paste0("Save at assumed ", r * 100, "% effectiveness")]] <-
+      base_hours * r
+
+}
+
+comparison_table <- do.call(rbind, lapply(scenarios, summ))
+
+kable(comparison_table,
+      caption = "Comparison Table",
+      col.names = c("Metric", "Mean", "Lower95", "Upper95"),
+      digits = 0) %>%
+  kable_styling(full_width = FALSE,
+                latex_options = "HOLD_position",
+                bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+Rows with a fixed effectiveness reflect uncertainty in the effort model only.
+
+# Discussion and Conclusions
+
+## Other Practical Applications
+
+Although this study was conducted using simulated data, the underlying problem reflects challenges commonly encountered in retirement services operations. Estimating the effort required to process transactions is important for staffing, workload forecasting, productivity measurement, and operational improvement.
+
+The results demonstrate that a hierarchical Bayesian approach can distinguish among multiple sources of variation in processing effort, including transaction characteristics, workforce proficiency, processing location, and associate level differences. Unlike simple average-based productivity metrics, the hierarchical model provides estimates that account for uncertainty while simultaneously incorporating information from multiple levels of the organization.
+
+Several practical applications are possible:
+
+**Capacity Planning**: Operational teams must regularly forecast staffing requirements based on anticipated transaction volumes. By estimating expected processing effort for different transaction types and complexity levels, the model can help translate projected transaction volumes into expected labor requirements.
+
+**Workforce Management**: The model provides a framework for understanding how associate proficiency is associated with processing effort. These estimates may help identify training opportunities and better align work assignments with workforce capabilities.  Associate effects should not be used alone to judge associate performance.
+
+**Performance Evaluation**: Simple productivity measures often fail to account for differences in workload complexity. The hierarchical model allows performance to be evaluated after controlling for transaction characteristics, reducing the risk of drawing incorrect conclusions from raw processing-time comparisons.
+
+**Operational Improvement**: The model identifies transaction categories associated with disproportionately high processing effort. These estimates may help prioritize process-improvement initiatives, automation efforts, or workflow redesign projects where operational benefits are likely to be greatest.
+
+**Forecasting Future Workload**: Because the model produces full posterior distributions rather than point estimates alone, it provides information about both expected effort and the uncertainty surrounding those estimates. This can support more informed operational decision-making under conditions of uncertainty.
+
+## Limitations
+
+This study has several limitations that should be considered when interpreting the results.
+
+**Simulated data.** The analysis is based on simulated rather than operational data. Although the simulation was designed to reflect the structure of a real retirement services operation, it remains a representation of reality. Some operational factors, such as seasonal workload fluctuations, system constraints, and policy changes, were not modeled. The case mix is also simplified: the six transaction types appear in roughly equal numbers, whereas in practice some, such as QDROs, would likely be much less common.
+
+**Model matched to the data generator.** The model has the same structure as the process that generated the data, so the parameter recovery results represent a best case. They show that the code works as intended and that the method can recover known values under ideal conditions. They do not show that real operations behave this way. The stress test illustrates the risk: when the data included features the model does not represent, the model underestimated QDRO workload by about 16%, and its credible interval excluded the true value. That test examined three specific departures of chosen size, so it shows what could go wrong, not what will.
+
+**Associate-level information.** Proficiency and processing location are characteristics of associates, not of individual transactions. Although the dataset contains 6,000 transactions, there are only 40 associates, split 15, 15 and 10 across locations. The independent information available to estimate proficiency and location effects is therefore much more limited than the transaction count suggests, which is the main reason the location estimates are uncertain. Associate effects are also hard to separate from measured proficiency, because associates differ in familiarity with transaction types, plan provisions, and exception handling, which are difficult to measure and may be partly absorbed by the associate-level random effects.
+
+**Model structure.** The model includes a single random effect for associates. Real operations may include additional levels, such as teams or business units. It also assumes cases are independent, which may not hold when busy periods or system outages affect many cases at once.
+
+**Limited testing.** Parameter recovery used a single simulated dataset, and the stress test used a single set of departures from the model. Neither establishes how consistently the model performs under other workloads, sample sizes, or workforce characteristics.
+
+**Automation scenario.** The forecast of hours saved depends on an assumed automation effectiveness that was not estimated from data, and it holds the current case mix, locations, and associates fixed.
+
+## Future Work
+
+Several opportunities exist to extend and improve this analysis.
+
+**Apply the framework to operational data.** A natural next step is to fit the model to actual transactions, which would provide a more direct assessment of its usefulness for workforce planning. This work serves as the basis for applying and extending the model in my work at Ascensus. Before fitting, the model's assumptions should be checked against the data, for example by comparing the spread of log processing times across transaction types.
+
+**Address the weaknesses found in the stress test.** The stress test showed that the model can understate workload when its assumptions fail. Natural extensions are to let variability differ by transaction type, to let the effect of complexity differ by transaction type, and to model exception cases separately from routine ones. Each should be tested against data generated with the corresponding feature.
+
+**Test performance across many datasets.** Parameter recovery used a single simulated dataset. Repeating the analysis across many simulated datasets, with varied sample sizes, workload mixes, and workforce sizes, would show how reliably the credible intervals contain the true values.
+
+**Refine the automation estimate.** The automation effectiveness assumption was not estimated from data. Results from a pilot or early deployment could replace it, narrowing the range of savings that drives the business case.
+
+**Explore other hierarchical structures and predictors.** Associates could be grouped within teams or supervisors. Variables such as tenure, queue characteristics, exception indicators, and system delays could help explain variation currently absorbed by the associate-level random effects. A dataset with more uneven workloads per associate would also show the benefit of partial pooling more clearly.
+
+**Compare computational methods.** The Gibbs sampler could be compared with Hamiltonian Monte Carlo (HMC), as implemented in software such as Stan. HMC would also permit alternative priors on the associate-level standard deviation, such as a half-Cauchy, which are difficult to use with Gibbs sampling. Comparing the two would show differences in convergence, efficiency, and sensitivity to the prior.
+
+## Conclusion
+
+This project developed and evaluated a hierarchical Bayesian model for estimating transaction processing effort in a retirement services environment. Using synthetic data with known parameters, it showed how Bayesian methods can model several sources of variation at once while quantifying uncertainty.
+
+Transaction type and case complexity were the strongest drivers of effort: a QDRO took about 3.9 times as long as a beneficiary change, and high complexity cases took about 85% longer than low-complexity ones. The model recovered most known values well, with two coefficients (high complexity and the intercept) falling just outside their intervals. Location effects were the most uncertain because location is a property of the associate, and the model compares only three groups of 15, 15 and 10 people.
+
+These results are a best case, since the model matches the process that generated the data. In a stress test with features the model does not represent, it underestimated annual QDRO workload by about 16%, and its credible interval excluded the true value. Letting variability and the effect of complexity differ by transaction type are the first refinements to test. In the automation example, the estimated hours saved ranged from about 2,100 to 8,600, a range driven almost entirely by an assumed effectiveness that the data cannot inform. Evidence from a pilot would be the most valuable next step.
+
+This framework is a starting point for workforce planning and automation assessment, and it serves as the basis for applying and extending the model in my work at Ascensus.
+
+# Bibliography
+
+Minnick, D. (2026). work-effort-data: Simulated retirement services work-effort data and analysis code [Data set and source code]. GitHub. https://github.com/dtminnick/work-effort-data
+
+# Appendices
+
+## Appendix A: Prior Predictive Assessment
+
+This appendix summarizes the prior predictive assessment used to evaluate the suitability of the prior distributions specified for the hierarchical Bayesian model. Prior predictive simulation was performed before fitting the model to determine whether the chosen priors produced processing time distributions that were consistent with a realistic retirement operation. The results provide evidence that the priors permit meaningful variation while still generating processing effort values within plausible operational ranges.
+
+The prior predictive simulations indicate that the selected priors generate processing effort distributions that are broadly consistent with expected operational behavior. Most simulated processing times fall within the anticipated operational range, while still allowing for occasional high-effort transactions that may arise from complex cases, exception processing, or plan-specific requirements.
+
+```{r prior-predictive-assessment}
+
+# Generate prior predictive assessment to inform priors.
+
+# Define model dimensions.
+
+N <- nrow(X)
+
+p <- ncol(X)
+
+J <- ncol(Z)
+
+stopifnot(nrow(X) == nrow(Z))
+
+# Define priors.
+
+# Fixed effects.
+
+prior_beta_mean <- c(log(18), rep(0, p - 1))
+
+prior_beta_var <- rep(0.16, p)
+
+# Residual variance ~ Inverse-Gamma(2, 0.05).
+
+prior_sigma_shape <- 2
+
+prior_sigma_rate  <- 0.05
+
+# Associate variance ~ Inverse-Gamma(2, 0.01).
+
+prior_tau_shape <- 2
+
+prior_tau_rate  <- 0.01
+
+# Simulate prior predictive distributions.
+
+B <- 1000
+
+prior_log_effort <- matrix(NA_real_, nrow = N, ncol = B)
+
+prior_mu <- matrix(NA_real_, nrow = N, ncol = B)
+
+sigma2_prior_draws <- numeric(B) 
+
+tau2_prior_draws   <- numeric(B)
+
+for (b in seq_len(B)) {
+
+  # Draw fixed effects.
+
+  beta_prior <- rnorm(p, mean = prior_beta_mean, sd = sqrt(prior_beta_var))
+
+  # Draw associate-level variance.
+
+  tau2_prior <- 1 / rgamma(1, shape = prior_tau_shape,
+                           rate = prior_tau_rate)
+
+  # Draw associate random effects.
+
+  u_prior <- rnorm(J, mean = 0, sd = sqrt(tau2_prior))
+
+  # Draw residual variance.
+
+  sigma2_prior <- 1 / rgamma(1, shape = prior_sigma_shape,
+                             rate = prior_sigma_rate)
+
+  # Store variance draws.
+
+  tau2_prior_draws[b] <- tau2_prior
+  
+  sigma2_prior_draws[b] <- sigma2_prior
+
+  # Calculate linear predictor.
+
+  mu_prior <- as.vector(X %*% beta_prior + Z %*% u_prior)
+
+  # Store predicted log effort.
+
+  prior_mu[, b] <- mu_prior
+
+  # Generate prior predictive processing times.
+
+  prior_log_effort[, b] <- rnorm(N, mean = mu_prior,
+                                 sd = sqrt(sigma2_prior))
+  
+}
+
+# Summarize prior predictive processing times.
+
+probabilities <- c(0.001, 0.025, 0.25, 0.50, 0.75, 0.975, 0.999)
+
+prior_predictive_log <- quantile(as.vector(prior_log_effort),
+                                 probs = probabilities,
+                                 na.rm = TRUE)
+
+prior_predictive_minutes <- exp(prior_predictive_log)
+
+prior_predictive_summary <- data.frame(
+  Percentile = names(prior_predictive_log),
+  Log_Minutes = unname(prior_predictive_log),
+  Minutes = unname(prior_predictive_minutes)
+)
+
+
+# Summarize predicted median processing times.
+
+prior_median_minutes <- exp(quantile(as.vector(prior_mu),
+                                     probs = probabilities,
+                                     na.rm = TRUE))
+
+# Summarize residual and associate SD priors.
+
+prior_sd_summary <- data.frame(
+  Parameter = c("Residual SD", "Associate SD"),
+
+  Mean = c(
+    mean(sqrt(sigma2_prior_draws)),
+    mean(sqrt(tau2_prior_draws))
+  ),
+
+  Median = c(
+    median(sqrt(sigma2_prior_draws)),
+    median(sqrt(tau2_prior_draws))
+  ),
+
+  Lower95 = c(
+    unname(quantile(sqrt(sigma2_prior_draws), 0.025)),
+    unname(quantile(sqrt(tau2_prior_draws), 0.025))
+  ),
+
+  Upper95 = c(
+    unname(quantile(sqrt(sigma2_prior_draws), 0.975)),
+    unname(quantile(sqrt(tau2_prior_draws), 0.975))
+  )
+)
+
+# Calculate probability outside operational limits.
+
+prior_minutes <- exp(as.vector(prior_log_effort))
+
+prior_range_check <- data.frame(Metric = c("Below 5 minutes",
+                                           "Between 5 and 180 minutes",
+                                           "Above 180 minutes"),
+                                Probability = c(mean(prior_minutes < 5),
+                                                mean(prior_minutes >= 5 & prior_minutes <= 180),
+                                                mean(prior_minutes > 180)))
+
+# Plot prior predictive processing times.
+
+prior_predictive_data <- data.frame(Processing_Minutes = sample(prior_minutes,
+                                                                size = min(50000, 
+                                                                           length(prior_minutes))))
+
+```
+
+```{r prior-predictive-summary}
+
+# Generate prior predictive summary.
+
+prior_predictive_summary %>%
+    kable(caption = "Prior Predictive Percentiles",
+          col.names = c("Percentile", "Log Minutes", "Minutes"),
+          digits = 2) %>%
+    kable_styling(full_width = FALSE,
+                  latex_options = "HOLD_position",
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+```{r prior-sd-summary}
+
+# Generate prior sd summary.
+
+prior_sd_summary %>%
+    kable(caption = "Prior Distributions for Variance Components",
+          col.names = c("Parameter", "Mean", "Median", "Lower 95%", "Upper 95%"),
+          digits = 3) %>%
+    kable_styling(full_width = FALSE, 
+                  latex_options = "HOLD_position",
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+```{r prior-range-check}
+
+# Generate prior range check.
+
+prior_range_check %>%
+    mutate(Probability = scales::percent(Probability, accuracy = 0.1)) %>%
+    kable(caption = "Prior Predictive Operational Range Check",
+          col.names = c("Range", "Probability")) %>%
+    kable_styling(full_width = FALSE,
+                  latex_options = "HOLD_position",
+                  bootstrap_options = c("striped", "hover", "condensed"))
+
+```
+
+```{r prior-predictive-distribution, fig.cap = "Prior predictive distribution for prior validation."}
+
+# Generate prior predictive distribution plot.
+
+ggplot(prior_predictive_data, aes(x = Processing_Minutes)) +
+    geom_histogram(bins = 60, fill = "#9DC3E6") +
+    scale_x_log10() +
+    geom_vline(xintercept = c(5, 180), linetype = "dashed") +
+    labs(title = "Prior Predictive Distribution",
+         subtitle = "Dashed lines indicate operational range",
+         x = "Processing Time (Minutes, Log Scale)",
+         y = "Frequency") +
+  theme_effort()
+
+```
+
+## Appendix B: Trace Plots
+
+Each plot below overlays the four independent chains in different colors, with the first 1,000 iterations of each (burn-in) removed. When the chains have converged, the colors mix together into a single band with no chain consistently above or below the others.
+
+The plots show the same parameters as the density figure in the main text: the intercept, proficiency, the two location effects, the residual variance and the associate variance. In all six plots, the chains overlap and show no drift or sticking, consistent with the R-hat values near 1.00 in Table 7.
+
+```{r trace-parameters, fig.cap = "Traceplots for model parameters."}
+
+trace_params <- c(intercept = "Intercept",
+                  proficiency = "Proficiency",
+                  offshore_captive = "Offshore Captive",
+                  offshore_vendor = "Offshore Vendor",
+                  sigma2 = "Residual Variance",
+                  tau2 = "Associate Variance")
+
+for (nm in names(trace_params)) {
+  print(trace_plot(mcmc_df, nm, trace_params[[nm]]))
+}
+
+```
+
+## Appendix C: R Code
+
+This appendix contains complete annotated R code used to generate all analyses, figures, and tables.
+
+```{r code-appendix, ref.label = setdiff(knitr::all_labels(), "code-appendix"), echo = TRUE, eval = FALSE}
+```
+
+
